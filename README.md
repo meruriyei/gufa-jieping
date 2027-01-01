@@ -90,55 +90,33 @@ python3 gufa.py 截图.png --me 自拍.png
 
 抠掉背景的 PNG 会站进房间里，没抠的整张当倒影。Mac 上在访达里右键照片，“快速操作”里有“移除背景”。
 
-## 效果微调与预设
+## 微调
 
-选好手法以后，想改哪一项就追加哪一项。比如想把彩纹调淡一点，把倒影去掉，可以这样拍。
+姿势不满意就自己掰，没写的照手法原样来：
 
 ```bash
-python3 gufa.py 截图.png -s 稳拍 --moire 35 --reflection 0 --seed 7
+python3 gufa.py 截图.png -s 稳拍 --moire 35 --reflection 0
 ```
 
 | 参数 | 范围 | 效果 |
 |---|---|---|
-| `--moire` | 0～100 | 0 用完整像素采样，100 保留原有的子像素彩纹 |
-| `--roll` | -45～45° | 正数逆时针旋转，“横着拍”在横转 90° 的基础上调整 |
-| `--yaw`、`--pitch` | -30～30° | 分别指定左右侧拍、上下俯仰的角度 |
-| `--blur` | 0～100 | 手抖造成的模糊，0 关掉手抖模糊 |
-| `--reflection` | 0～100 | 人物、环境和灯光的倒影，0 关闭，100 保留原有强度 |
-| `--quality` | 1～100 的整数 | JPEG 质量，默认 88，越低压缩越重 |
+| `--moire` | 0～100 | 彩纹，0 没有，100 是原样 |
+| `--roll` | -45～45 | 歪多少度，正数逆时针 |
+| `--yaw`、`--pitch` | -30～30 | 左右、上下斜着拍多少度 |
+| `--blur` | 0～100 | 手抖，0 不抖 |
+| `--reflection` | 0～100 | 屏幕里的倒影，0 没有，100 是原样 |
+| `--quality` | 1～100 | JPEG 质量，默认 88，越低越糊 |
 
-省略的参数沿用手法的设定。拍实况时，屏幕和相机参数也会用在视频里，`--quality` 只管照片。“水碗”和“手抄”单独成像，表中只有 `--quality` 适用。
+水碗和手抄只认 `--quality`。
 
-用 `--save-preset` 存下手法和调过的参数。可以边拍边存，也可以像下面这样只存预设。重名自动编号。
-
-```bash
-python3 gufa.py -s 稳拍 --moire 35 --reflection 0 --save-preset 我的拍屏.json
-python3 gufa.py 截图.png --preset 我的拍屏.json --reflection 20 --seed 7
-```
-
-`-s` 和 `--preset` 二选一。第二条命令只为这次拍摄把倒影调到 20。设备、手指、倒影照片、实况、截图范围和随机种子在每次使用时单独指定。预设是 UTF-8 JSON，可以直接编辑。手法名也支持 PERK 和“随机”。
-
-```json
-{
-  "version": 1,
-  "style": "稳拍",
-  "effects": {"moire": 35, "reflection": 0}
-}
-```
-
-| 现成预设 | 拍出来的样子 |
-|---|---|
-| [正拍文档](presets/正拍文档.json) | 正对屏幕，关掉彩纹、手抖和倒影 |
-| [轻柔拍屏](presets/轻柔拍屏.json) | 微微倾斜，留一点彩纹和倒影 |
-| [彩虹满屏](presets/彩虹满屏.json) | 彩纹开足，适合白底和浅灰背景 |
-| [暗屏自拍](presets/暗屏自拍.json) | 彩纹淡，倒影明显，适合深色界面和 `--me` |
-| [隔壁工位](presets/隔壁工位.json) | 从侧面斜着看，屏幕近大远小 |
-| [贴脸看字](presets/贴脸看字.json) | 凑近左上角，拍个局部特写 |
-| [手滑瞬间](presets/手滑瞬间.json) | 顺时针歪 8°，文字带拖影 |
+调好的可以用 `--save-preset` 存下来，下次用 `--preset` 读，也能接着改：
 
 ```bash
-python3 gufa.py img/naiwa-source.png --preset presets/彩虹满屏.json --seed 7
+python3 gufa.py -s 稳拍 --moire 35 --save-preset 我的.json
+python3 gufa.py 截图.png --preset 我的.json --roll 10
 ```
+
+[presets](presets) 里有七套现成的：正拍文档、轻柔拍屏、彩虹满屏、暗屏自拍、隔壁工位、贴脸看字、手滑瞬间。
 
 ## 实况
 

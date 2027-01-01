@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageOps
 
-VERSION = "2.0"
+VERSION = "2.1"
 F32 = np.float32
 RATE = 44100
 MATRIX = struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
