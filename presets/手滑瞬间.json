@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "style": "手抖",
+  "effects": {
+    "moire": 55,
+    "roll": -8,
+    "blur": 86,
+    "reflection": 40,
+    "quality": 76
+  }
+}

@@ -8,6 +8,7 @@ import argparse
 import ctypes
 import glob
 import io
+import json
 import math
 import os
 import plistlib
@@ -2421,9 +2422,9 @@ def camera_app(photo, rng):
 
 # ---- the camera ----
 
-def jpeg(photo):
+def jpeg(photo, quality=88):
     f = io.BytesIO()
-    photo.save(f, "JPEG", quality=88, comment=b"gufa-jieping: simulated photo of a screen")
+    photo.save(f, "JPEG", quality=quality, comment=b"gufa-jieping: simulated photo of a screen")
     return f.getvalue()
 
 
@@ -2521,8 +2522,11 @@ class View:
 class Scene:
     """A computer with a screenshot on it, a room, and somebody with a phone."""
 
-    def __init__(self, image, style="稳拍", device=None, seed=None, whole=None, me=None):
+    def __init__(self, image, style="稳拍", device=None, seed=None, whole=None, me=None, effects=None):
         self.style, self.s, self.rng = style, STYLES[style], np.random.default_rng(seed)
+        effects = {} if effects is None else effects
+        self.moire = effects.get("moire", 100) / 100
+        reflection = effects.get("reflection", 100) / 100
         s, rng, image = self.s, self.rng, opaque(image)
         if s.get("computer"):                                                 # there is nothing to see without one
             image, whole = image if whole and min(image.size) >= 100 and .4 < image.width / image.height < 4 else framed(image), True
@@ -2548,7 +2552,9 @@ class Scene:
         if s.get("high"):                                                     # from up there one would see that the mug is flat
             dev.mug, dev.books = (900,) + dev.mug[1:], (900,) + dev.books[1:]
             pitch, yaw = s["high"] + rng.uniform(-4, 4), yaw * 1.5
-        roll += s.get("quarter", 0) * rng.choice([-1, 1])
+        yaw = effects.get("yaw", yaw)
+        pitch = effects.get("pitch", pitch)
+        roll = effects.get("roll", roll) + s.get("quarter", 0) * rng.choice([-1, 1])
         close = s["fill"] > 1
         frame = 4 / 3 if not bare or s.get("app") and aspect >= 1 else 3 / 4 if s.get("app") else float(np.clip(aspect, .4, 3))
         if bare and s.get("quarter"):
@@ -2583,10 +2589,14 @@ class Scene:
         if s.get("veil"):                                                     # burnt out, but not so far that nothing is left
             self.gain = min(self.gain, 14, max(1.5, .42 / max(.001, float(np.median(self.screen.mean(2))))))
         self.mirror = Mirror(dev, self.C - max(0, 16 - D) * (aim - self.C) / D, self.room, mean, rng, fw >= fh, a, me)
+        if reflection != 1:
+            self.mirror.im *= reflection
         self.lamp = None
         if bare and rng.random() < .6 and not s.get("flash"):                          # a lamp, smeared by the surface of the screen
-            self.lamp = (rng.uniform(-.1, .36) * dev.w, rng.uniform(-.36, -.12) * dev.h, rng.uniform(.09, .12) * dev.w, rng.uniform(.2, .5), rng.uniform(.35, .6) / gain ** 1.5)
+            self.lamp = (rng.uniform(-.1, .36) * dev.w, rng.uniform(-.36, -.12) * dev.h, rng.uniform(.09, .12) * dev.w, rng.uniform(.2, .5), rng.uniform(.35, .6) * reflection / gain ** 1.5)
         self.shake, self.turnby = s["shake"] * rng.uniform(.8, 1.3), rng.uniform(0, 2 * math.pi)
+        if "blur" in effects:
+            self.shake = effects["blur"] * .2
         self.barrel, self.bend = rng.uniform(.025, .045), rng.uniform(-.8, .8)
         self.warm = np.array([rng.uniform(.93, .99), 1, rng.uniform(1.01, 1.08)], F32)
         self.fix = None
@@ -2650,6 +2660,8 @@ class Scene:
         seen_at = (lambda X, Y: mirror(X, Y)) if moved is None else (lambda X, Y: mirror(X, Y, moved))
 
         far_, grid3, flat = float(np.hypot(dx, dy).max()), screen.shape[1] * 3, screen.ravel()
+        moire = 0 if fast else self.moire
+        full_rgb_weight = F32((1 - moire) * .76 * .84 / 3)
 
         def strip(y0):
             yy, xx = np.mgrid[y0:min(y0 + 256, H), 0:W].astype(F32) + F32(.5)
@@ -2675,17 +2687,24 @@ class Scene:
                     to += w
                     np.clip(to, *((-1, end) if not bare else (-1e6, 1e6)), out=to)
                 if not bare:
-                    cover += (u >= 0) & (u < grid3) & (v >= 0) & (v < ph)
+                    inside = (u >= 0) & (u < grid3) & (v >= 0) & (v < ph)
+                    cover += inside
                 i, j = (u.astype(np.int32), v.astype(np.int32)) if not bare else (np.floor(u).astype(np.int32), np.floor(v).astype(np.int32))      # what lies outside ends up on the edge of a cell, that is off
                 u -= i
                 u -= F32(.5)
                 v -= j
                 v -= F32(.5)
-                if fast:
-                    hit = np.flatnonzero(((i >= 0) & (i < grid3) & (j >= 0) & (j < screen.shape[0])) | bare)
+                if moire < 1:
+                    if bare:
+                        hit = slice(None)
+                    elif fast:
+                        hit = np.flatnonzero((i >= 0) & (i < grid3) & (j >= 0) & (j < ph))
+                    else:
+                        hit = np.flatnonzero(inside)
                     at = np.clip(j.ravel()[hit], 0, screen.shape[0] - 1).astype(np.intp) * screen.shape[1] + np.clip(i.ravel()[hit] // 3, 0, screen.shape[1] - 1)
-                    light.reshape(-1, 3)[hit] += screen.reshape(-1, 3).take(at, 0) * F32(.76 * .84 / 3)
-                    continue
+                    light.reshape(-1, 3)[hit] += screen.reshape(-1, 3).take(at, 0) * full_rgb_weight
+                    if moire == 0:
+                        continue
                 hit = np.flatnonzero((np.abs(u, out=u) < .38) & (np.abs(v, out=v) < .42))
                 i, j = i.ravel()[hit], j.ravel()[hit].astype(np.intp)
                 c = i % 3
@@ -2695,7 +2714,7 @@ class Scene:
                 j += i
                 hit *= 3
                 hit += c
-                light[hit] += flat[j]
+                light[hit] += flat[j] if moire == 1 else flat[j] * moire
             light = light.reshape(X.shape + (3,))
             slant = C[2] / np.sqrt((X - C[0]) ** 2 + (Y - C[1]) ** 2 + C[2] ** 2)     # panels dim off their axis
             light *= (3 / (.76 * .84) / n * slant ** 1.3)[..., None]
@@ -2867,6 +2886,57 @@ def way(name):
     raise argparse.ArgumentTypeError("没有 %s。可以用：%s、随机" % (name, "、".join(STYLES)))
 
 
+EFFECTS = {
+    "moire": (0, 100, "摩尔纹强度，0 为全色采样，100 为原有彩纹"),
+    "roll": (-45, 45, "旋转角度（度），正数逆时针"),
+    "yaw": (-30, 30, "左右侧拍角度（度）"),
+    "pitch": (-30, 30, "上下俯仰角度（度）"),
+    "blur": (0, 100, "手抖模糊强度，0 关闭手抖模糊"),
+    "reflection": (0, 100, "屏幕倒影强度，0 关闭，100 为原有强度"),
+    "quality": (1, 100, "照片 JPEG 质量（整数），默认 88"),
+}
+
+
+def validate_effects(effects):
+    if not isinstance(effects, dict):
+        raise ValueError("effects 必须是 JSON 对象")
+    checked = {}
+    for name, value in effects.items():
+        if name not in EFFECTS:
+            raise ValueError("未知效果参数：%s" % name)
+        lower, upper, _ = EFFECTS[name]
+        if type(value) not in (int, float) or not lower <= value <= upper:
+            raise ValueError("%s 必须是 %d 到 %d 之间的数字" % (name, lower, upper))
+        if name == "quality":
+            if int(value) != value:
+                raise ValueError("quality 必须是整数")
+            value = int(value)
+        checked[name] = value
+    return checked
+
+
+def load_preset(path):
+    preset = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(preset, dict) or preset.keys() != {"version", "style", "effects"}:
+        raise ValueError("预设必须且只能包含 version、style、effects")
+    if type(preset["version"]) is not int or preset["version"] != 1:
+        raise ValueError("预设版本应为 1")
+    style = preset["style"]
+    if not isinstance(style, str):
+        raise ValueError("style 必须是手法名称")
+    try:
+        style = way(style)
+    except argparse.ArgumentTypeError as error:
+        raise ValueError("当前版本不支持手法“%s”，请将预设中的 style 换成可用手法，例如“稳拍”" % style) from error
+    return style, validate_effects(preset["effects"])
+
+
+def save_preset(path, style, effects):
+    preset = dict(version=1, style=way(style), effects=validate_effects(effects))
+    data = json.dumps(preset, ensure_ascii=False, indent=2) + "\n"
+    return save_data(data.encode("utf-8"), path)
+
+
 def finish(photo, sc):
     """What happens to a picture after it has been taken."""
     rng = np.random.default_rng(sc.late)
@@ -2895,9 +2965,14 @@ def held(light, view, sc, put=None, away=0.):
     return put(light, sc.room.mean() + .3 * sc.mean.mean()) if put else light
 
 
-def shoot(image, style="稳拍", device=None, tip=False, seed=None, whole=None, me=None):
+def shoot(image, style="稳拍", device=None, tip=False, seed=None, whole=None, me=None, effects=None):
     """image: a PIL picture of the screen, or of part of it. me: what portrait() made of who is to be mirrored in it. Returns the photo and the scene it was taken of, for film()."""
-    sc = Flat(image, style, seed) if STYLES[style].get("flat") else Scene(image, style, device, seed, whole, me)
+    effects = validate_effects({} if effects is None else effects)
+    if STYLES[style].get("flat"):
+        sc = Flat(image, style, seed)
+    else:
+        sc = Scene(image, style, device, seed, whole, me, effects)
+    sc.quality = effects.get("quality", 88)
     sc.late, sc.tip, sc.edge = int(sc.rng.integers(1 << 30)), thumb(sc.rng) if tip else None, None
     if sc.s.get("flat"):
         light = sc.tip(sc.light, .4) if tip else sc.light
@@ -3356,9 +3431,9 @@ set the clipboard to {JPEG picture:(read (POSIX file j) as JPEG picture), TIFF p
 end run"""
 
 
-def save(photo, path, moving=False):
+def save_data(data, path, moving=False):
     """Write it whole or not at all, and never over something that is there already. moving: a clip of the same name will follow. Returns the path."""
-    data, first, n = jpeg(photo), Path(path), 1
+    first, n = Path(path), 1
     path = first
     while True:
         try:
@@ -3379,6 +3454,10 @@ def save(photo, path, moving=False):
                 f.unlink()
         raise
     return path
+
+
+def save(photo, path, moving=False, quality=88):
+    return save_data(jpeg(photo, quality), path, moving)
 
 
 def where(o, name):
@@ -3408,7 +3487,7 @@ def rinse(photo, sc, path):
         return say("拍实况要用 ffmpeg，先装一个。这张只存照片")
     say("实况还要冲洗一会儿")
     try:
-        return live(jpeg(photo), film(sc), FPS, STILL, sound(sc.rng, LONG, STILL), path)
+        return live(jpeg(photo, sc.quality), film(sc), FPS, STILL, sound(sc.rng, LONG, STILL), path)
     except KeyboardInterrupt:
         signal.signal(signal.SIGINT, signal.SIG_IGN)                          # what is left to do is leaving
         say("不等实况了，只留照片")
@@ -3428,19 +3507,20 @@ def take(area, options, im=None, later=None):
     path = where(options.o, folder / time.strftime("%Y-%m-%d %H.%M.%S.jpg"))
     SHOOTING.append(1)
     try:
-        photo, sc = shoot(im, choose(options), options.device, options.thumb, options.seed, not area, options.me)
+        photo, sc = shoot(im, choose(options), options.device, options.thumb, options.seed, not area, options.me,
+                          effects=getattr(options, "effects", None))
     finally:
         SHOOTING.pop()
     with tempfile.TemporaryDirectory() as d:                                  # on the clipboard first, a clip takes its time
         LITTER.append(d)
         now = Path(d, "p.jpg")
-        now.write_bytes(jpeg(photo))
+        now.write_bytes(jpeg(photo, sc.quality))
         try:
             copy(photo, now)
             done = "已复制"
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             done = "没复制成（%s）" % (e if isinstance(e, RuntimeError) else type(e).__name__)
-    path = save(photo, path, options.live)
+    path = save(photo, path, options.live, sc.quality)
     print("%s  %s  %s" % (sc.style, done, path), flush=True)
 
     def more():
@@ -3582,6 +3662,48 @@ def listen(act):
             act(m.wParam)
 
 
+def parse_options(args=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="古法截屏 " + VERSION)
+    p.add_argument("picture", nargs="?", metavar="图片", help="已有的截图；不给就等快捷键")
+    p.add_argument("-o", metavar="照片", help="存到哪里，总是 JPEG；默认放在原图旁边，现拍的放在“图片/古法截屏”")
+    styles = p.add_mutually_exclusive_group()
+    styles.add_argument("-s", dest="style", type=way, metavar="手法", help="、".join(STYLES) + "、随机；默认稳拍")
+    styles.add_argument("--preset", metavar="预设.json", help="读取自定义手法，可追加微调参数")
+    p.add_argument("--save-preset", metavar="预设.json", help="保存手法和微调项，省略图片和截图范围时只保存预设")
+    p.add_argument("--live", action="store_true", help="再拍一段实况，和照片同名的 .mov")
+    p.add_argument("-d", dest="device", choices=["笔记本", "显示器"], help="默认随机")
+    p.add_argument("--me", metavar="照片", help="深色屏幕里映出的人换成这张；抠掉背景的 PNG 会站进房间里")
+    p.add_argument("--thumb", action="store_true", help="手指入镜")
+    part = p.add_mutually_exclusive_group()
+    part.add_argument("--full", action="store_true", help="马上拍整屏；带图片时表示它是整屏")
+    part.add_argument("--area", action="store_true", help="马上拍一块；带图片时表示它只是一块")
+    p.add_argument("--seed", type=lambda v: abs(int(v)), help="同一张截图、同一个数，拍出来一样")
+    adjustments = p.add_argument_group("效果微调（命令行优先，水碗和手抄仅适用 JPEG 质量）")
+    for name, (lower, upper, description) in EFFECTS.items():
+        adjustments.add_argument("--" + name, type=float, metavar="%d..%d" % (lower, upper), help=description)
+    options = p.parse_args(args)
+    options.style = options.style or "稳拍"
+    options.effects = {}
+    if options.preset is not None:
+        try:
+            options.style, options.effects = load_preset(options.preset)
+        except (OSError, ValueError) as error:
+            p.error("读不了预设 %s：%s" % (options.preset, error))
+    for name in EFFECTS:
+        value = vars(options).pop(name)
+        if value is not None:
+            options.effects[name] = value
+    try:
+        options.effects = validate_effects(options.effects)
+    except ValueError as error:
+        p.error(str(error))
+    listening = options.picture is None and options.save_preset is None and not (options.full or options.area)
+    if listening and not (MAC or WINDOWS):
+        p.error("Linux 上没有快捷键，请给一张图片")
+    return options
+
+
 def main():
     if WINDOWS:
         u = ctypes.windll.user32
@@ -3594,20 +3716,15 @@ def main():
         for f in (sys.stdout, sys.stderr):
             if hasattr(f, "reconfigure"):
                 f.reconfigure(encoding="utf-8")
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--version", action="version", version="古法截屏 " + VERSION)
-    p.add_argument("picture", nargs="?", metavar="图片", help="已有的截图；不给就等快捷键")
-    p.add_argument("-o", metavar="照片", help="存到哪里，总是 JPEG；默认放在原图旁边，现拍的放在“图片/古法截屏”")
-    p.add_argument("-s", dest="style", type=way, default="稳拍", metavar="手法", help="、".join(STYLES) + "、随机；默认稳拍")
-    p.add_argument("--live", action="store_true", help="再拍一段实况，和照片同名的 .mov")
-    p.add_argument("-d", dest="device", choices=["笔记本", "显示器"], help="默认随机")
-    p.add_argument("--me", metavar="照片", help="深色屏幕里映出的人换成这张；抠掉背景的 PNG 会站进房间里")
-    p.add_argument("--thumb", action="store_true", help="手指入镜")
-    part = p.add_mutually_exclusive_group()
-    part.add_argument("--full", action="store_true", help="马上拍整屏；带图片时表示它是整屏")
-    part.add_argument("--area", action="store_true", help="马上拍一块；带图片时表示它只是一块")
-    p.add_argument("--seed", type=lambda v: abs(int(v)), help="同一张截图、同一个数，拍出来一样")
-    o = p.parse_args()
+    o = parse_options()
+    if o.save_preset is not None:
+        try:
+            preset_path = save_preset(o.save_preset, o.style, o.effects)
+        except (OSError, ValueError) as error:
+            sys.exit("保存不了预设：%s" % error)
+        print("预设已保存：%s" % preset_path, flush=True)
+        if o.picture is None and not (o.full or o.area):
+            return
     for s in () if WINDOWS else (signal.SIGHUP, signal.SIGTERM):
         if signal.getsignal(s) != signal.SIG_IGN:                             # nohup
             signal.signal(s, lambda *_: (tidy(), os._exit(1)))
@@ -3620,8 +3737,9 @@ def main():
         try:
             path = where(o.o, Path(o.picture).parent / (Path(o.picture).stem + "-古法.jpg"))
             with opened(o.picture) as im:
-                photo, sc = shoot(im, choose(o), o.device, o.thumb, o.seed, True if o.full else False if o.area else None, o.me)
-            path = save(photo, path, o.live)
+                whole = True if o.full else False if o.area else None
+                photo, sc = shoot(im, choose(o), o.device, o.thumb, o.seed, whole, o.me, effects=o.effects)
+            path = save(photo, path, o.live, sc.quality)
             if o.live:
                 rinse(photo, sc, path)
         except (OSError, Image.DecompressionBombError) as e:
@@ -3650,8 +3768,6 @@ def main():
             sys.exit(str(e))
         except KeyboardInterrupt:
             sys.exit(130)
-    if not (MAC or WINDOWS):
-        p.error("Linux 上没有快捷键，请给一张图片")
 
     def found(path, area):
         with busy:

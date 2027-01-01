@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "style": "稳拍",
+  "effects": {
+    "moire": 35,
+    "roll": 1,
+    "blur": 0,
+    "reflection": 20,
+    "quality": 92
+  }
+}

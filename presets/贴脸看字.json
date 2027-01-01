@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "style": "凑近",
+  "effects": {
+    "moire": 15,
+    "roll": 1.5,
+    "yaw": -3,
+    "pitch": 2,
+    "blur": 0,
+    "reflection": 6,
+    "quality": 94
+  }
+}
